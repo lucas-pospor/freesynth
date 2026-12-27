@@ -170,6 +170,12 @@ pub fn save_png16(img: &Image16, path: impl AsRef<Path>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether [`save`] can write a file with the extension of `path`.
+pub fn can_save(path: impl AsRef<Path>) -> bool {
+    use ImageFormat::{Bmp, Jpeg, Png, Tga};
+    matches!(ImageFormat::from_path(path), Ok(Png | Jpeg | Bmp | Tga))
+}
+
 /// Saves a 1- to 4-channel image (grey, grey+alpha, RGB, RGBA) in the format given by the file
 /// extension (PNG, JPEG, BMP or TGA). Use [`save_png`] for the 2019 tool's behaviour.
 pub fn save(img: &Image, path: impl AsRef<Path>) -> Result<(), Error> {

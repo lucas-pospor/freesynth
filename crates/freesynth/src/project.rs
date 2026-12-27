@@ -762,10 +762,18 @@ impl Project {
         if !o.frames.is_empty() && is_video_path(&o.frames) {
             return Err(Error::Project(format!("output.frames is a video file ('{}'); use output.video", o.frames)));
         }
-        if depth == BitDepth::Sixteen && !o.frames.is_empty() {
-            let ext = Path::new(&o.frames).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            if ext.is_some_and(|e| e != "png") {
+        // Without a frame number in its name it is a folder, which gets PNG frames.
+        let is_pattern = Path::new(&o.frames).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains('#'));
+        if is_pattern {
+            let ext = Path::new(&o.frames).extension().and_then(|e| e.to_str());
+            if depth == BitDepth::Sixteen && !ext.is_some_and(|e| e.eq_ignore_ascii_case("png")) {
                 return Err(Error::Project("16-bit output needs PNG frames (output.frames must end in .png)".into()));
+            }
+            if !freesynth_core::io::can_save(&o.frames) {
+                return Err(Error::Project(format!(
+                    "output.frames ('{}') must end in .png, .jpg, .bmp or .tga",
+                    o.frames
+                )));
             }
         }
         if let Some(video) = &o.video {
@@ -1168,6 +1176,20 @@ mod tests {
         assert!(p.validate().is_err(), "no keyframe");
         p.add_keyframe(0, "k.png");
         p.validate().unwrap();
+        for bad in ["o/[##].webp", "o/[##].xyz", "o/[##]"] {
+            p.output.frames = bad.into();
+            assert!(p.validate().unwrap_err().to_string().contains("must end in .png, .jpg"), "{bad}");
+        }
+        for good in ["o/[##].PNG", "o/#.jpeg", "o/#.bmp", "o/#.tga", "shot.v2"] {
+            p.output.frames = good.into();
+            p.validate().unwrap();
+        }
+        // A folder gets PNG frames, whatever its name looks like.
+        p.output.bit_depth = 16;
+        p.validate().unwrap();
+        p.output.frames = "o/#.jpg".into();
+        assert!(p.validate().unwrap_err().to_string().contains("16-bit output needs PNG"));
+        p.output.bit_depth = 8;
         p.guides.video = 0.0;
         assert!(p.validate().is_err());
         p.guides.video = 4.0;
