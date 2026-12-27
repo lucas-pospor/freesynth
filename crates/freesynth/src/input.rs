@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -371,6 +372,8 @@ pub(crate) struct Opener<'a> {
     pub ffmpeg: &'a dyn Fn() -> Result<Ffmpeg, Error>,
     pub report: &'a (dyn Fn(&Event) + Sync),
     pub threads: usize,
+    /// Decode video inputs again even when the cache holds their frames.
+    pub fresh: bool,
 }
 
 impl Opener<'_> {
@@ -449,7 +452,8 @@ impl Opener<'_> {
             .ok()
             .and_then(|b| serde_json::from_slice::<DecodedIndex>(&b).ok())
             .filter(|i| {
-                i.video == video_hash
+                !self.fresh
+                    && i.video == video_hash
                     && i.colour == tags
                     && i.covers((skip, end))
                     && frames_present(&dir, i.start, i.frames)
@@ -567,9 +571,20 @@ fn frame_file(dir: &Path, i: usize) -> PathBuf {
     dir.join(format!("{i:06}.png"))
 }
 
-/// True when the frame files `start..start + count` of a finished decode are still there.
+/// True when the frame files `start..start + count` of a finished decode are all there and none
+/// is cut short.
 fn frames_present(dir: &Path, start: usize, count: usize) -> bool {
-    count > 0 && frame_file(dir, start).is_file() && frame_file(dir, start + count - 1).is_file()
+    count > 0 && (start..start + count).all(|i| ends_like_png(&frame_file(dir, i)).unwrap_or(false))
+}
+
+/// True when the file ends with the chunk that closes every PNG.
+fn ends_like_png(path: &Path) -> std::io::Result<bool> {
+    const END: [u8; 12] = *b"\0\0\0\0IEND\xaeB`\x82";
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::End(-(END.len() as i64)))?;
+    let mut tail = [0; END.len()];
+    file.read_exact(&mut tail)?;
+    Ok(tail == END)
 }
 
 /// Removes earlier decodes of the same role (an older version of the video).

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use freesynth::ebs::import_ebs;
-use freesynth::{Backend, CancelToken, Codec, ColourTags, Event, Project, Session};
+use freesynth::{Backend, CancelToken, Codec, ColourTags, Event, Project, RenderRequest, Session};
 use freesynth_core::io;
 use freesynth_media::{EncodeSettings, Ffmpeg, Rational, VideoEncoder, encode_files, probe};
 use freesynth_scenes::{SceneParams, write_scene};
@@ -394,6 +394,40 @@ fn decodes_only_the_frames_it_renders() {
     let from_whole = io::load_rgba(dir.join("whole/0009.png")).unwrap();
     let (_, mean) = diff(&narrow, &from_whole);
     assert!(mean < 0.5, "mean difference {mean}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Decoded frames that went missing or were cut short are decoded again, and a forced render
+/// does not trust the decoded frames at all.
+#[test]
+fn damaged_decoded_frames_are_decoded_again() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = scratch("damaged-cache");
+    scene_with_video(&dir, &ff, &ColourTags::bt709());
+    let mut project = video_project(&dir);
+    project.output.video = None;
+    let session = Session::new(Backend::Cpu).unwrap();
+    session.render(&project, None, &CancelToken::new()).unwrap();
+    let frame = decoded_dirs(&project)[0].join("000004.png");
+    let good = std::fs::read(&frame).unwrap();
+    let mut request = RenderRequest::default();
+    request.keyframes = vec![6];
+
+    std::fs::remove_file(&frame).unwrap();
+    session.render_with(&project, &request, None, &CancelToken::new()).unwrap();
+    assert_eq!(std::fs::read(&frame).unwrap(), good, "a missing frame is decoded again");
+
+    std::fs::write(&frame, &good[..good.len() / 2]).unwrap();
+    session.render_with(&project, &request, None, &CancelToken::new()).unwrap();
+    assert_eq!(std::fs::read(&frame).unwrap(), good, "a cut frame is decoded again");
+
+    // Damage inside the file is only found when it is read; --force recovers from it.
+    let mut bad = good.clone();
+    bad[good.len() / 2] ^= 0xff;
+    std::fs::write(&frame, &bad).unwrap();
+    request.force = true;
+    session.render_with(&project, &request, None, &CancelToken::new()).unwrap();
+    assert_eq!(std::fs::read(&frame).unwrap(), good, "a forced render decodes again");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

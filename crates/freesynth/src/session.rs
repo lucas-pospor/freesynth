@@ -183,6 +183,7 @@ impl Session {
             ffmpeg: &ffmpeg,
             report: &|_| {},
             threads: std::thread::available_parallelism().map_or(4, |n| n.get()),
+            fresh: false,
         };
         let prepared = prepare(project, &mut opener)?;
         let shot = Shot {

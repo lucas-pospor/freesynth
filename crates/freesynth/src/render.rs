@@ -373,8 +373,14 @@ pub(crate) fn render_project(
     report(&Event::Status("checking inputs".into()));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ffmpeg = || session.ffmpeg();
-    let mut opener =
-        Opener { cache_dir: &cache_dir, files: &mut manifest.files, ffmpeg: &ffmpeg, report: &|e| report(e), threads };
+    let mut opener = Opener {
+        cache_dir: &cache_dir,
+        files: &mut manifest.files,
+        ffmpeg: &ffmpeg,
+        report: &|e| report(e),
+        threads,
+        fresh: request.force,
+    };
     let prepared = prepare(project, &mut opener)?;
     let (first, last) = (prepared.first, prepared.last);
 
