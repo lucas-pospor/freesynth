@@ -141,7 +141,9 @@ fn decodes_a_frame_range_exactly() {
 #[test]
 fn variable_frame_rate_timing_survives() {
     let Some(ff) = ffmpeg() else { return };
-    let dir = scratch("vfr");
+    // A `%` in a path is just a character, not a frame number pattern.
+    let dir = scratch("vfr").join("take%03d");
+    std::fs::create_dir_all(&dir).unwrap();
     let (w, h) = (32, 24);
     let durations = [0.04, 0.04, 0.1, 0.02, 0.04];
     let files: Vec<(PathBuf, f64)> = durations
@@ -165,7 +167,7 @@ fn variable_frame_rate_timing_survives() {
     // The decoder returns every stored frame exactly once.
     let n = VideoDecoder::open(&ff, &path, &info, &info.decode_colour()).unwrap().count();
     assert_eq!(n, 5);
-    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]

@@ -205,7 +205,14 @@ fn output_plan(path: &Path, width: usize, height: usize, s: &EncodeSettings) -> 
                 (false, false) => "yuv444p",
                 (false, true) => "yuv444p10le",
             };
-            (fmt, vec!["-crf".into(), crf, "-x265-params".into(), "log-level=error".into()])
+            let mut args = vec!["-crf".into(), crf, "-x265-params".into(), "log-level=error".into()];
+            // Apple's players only open H.265 in MP4 and MOV files under this tag (ffmpeg's
+            // default is hev1).
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
+                args.extend(["-tag:v".into(), "hvc1".into()]);
+            }
+            (fmt, args)
         }
         Codec::Ffv1 => {
             let fmt = match (alpha, deep) {
@@ -470,13 +477,15 @@ pub fn encode_files(
         let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
         format!("'{}'", abs.to_string_lossy().replace('\'', "'\\''"))
     };
+    // A fine time base for each image, so that the durations are not rounded to 1/25 s, and no
+    // file name patterns: a `%` in a path is just a character.
+    let options = "option framerate 90000\noption pattern_type none\n";
     for (file, duration) in frames {
-        // A fine time base for each image, so that the durations are not rounded to 1/25 s.
-        list.push_str(&format!("file {}\noption framerate 90000\nduration {duration:.6}\n", quote(file)));
+        list.push_str(&format!("file {}\n{options}duration {duration:.6}\n", quote(file)));
     }
     // The concat demuxer ignores the last entry's duration unless the file is listed again;
     // the extra frame is cut by -frames:v.
-    list.push_str(&format!("file {}\noption framerate 90000\n", quote(&frames[frames.len() - 1].0)));
+    list.push_str(&format!("file {}\n{options}", quote(&frames[frames.len() - 1].0)));
     let list_path = list_dir.join(format!("encode-{}.ffconcat", std::process::id()));
     fs::write(&list_path, list).map_err(io_error(&list_path))?;
     let partial = partial_path(path);
@@ -554,6 +563,17 @@ mod tests {
         let lossless = EncodeSettings { depth: BitDepth::Sixteen, alpha: true, ..EncodeSettings::default() };
         let p = output_plan(Path::new("o.mkv"), 64, 48, &lossless).unwrap();
         assert!(p.filter.starts_with("format=gbrap16le,") && p.filter.contains("colorspace=gbr"), "{}", p.filter);
+    }
+
+    #[test]
+    fn h265_is_tagged_for_apple_players() {
+        let s = EncodeSettings { codec: Codec::H265, ..EncodeSettings::default() };
+        let tagged = |p: &str| {
+            let args = output_plan(Path::new(p), 64, 48, &s).unwrap().args;
+            args.windows(2).any(|w| w == ["-tag:v", "hvc1"])
+        };
+        assert!(tagged("o.mp4") && tagged("o.MOV") && tagged("o.m4v"));
+        assert!(!tagged("o.mkv"), "Matroska has no such tag");
     }
 
     #[test]
