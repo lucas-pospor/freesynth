@@ -86,7 +86,8 @@ pub use crate::device::{Backend, ComputeDevice, FlowProvider, Synthesizer};
 pub use crate::error::VideoError;
 pub use crate::flowbank::{FlowBank, FlowStats};
 pub use crate::frames::{
-    FrameCache, FrameSink, FrameSource, ImageSequence, ImageSequenceWriter, MemoryFrames, MemorySink, pattern_path,
+    FrameCache, FrameSink, FrameSource, ImageSequence, ImageSequenceWriter, MAX_FRAME_DIGITS, MemoryFrames, MemorySink,
+    pattern_path,
 };
 pub use crate::params::{FlowBackend, GuideWeights, KeyframeOutput, RenderOptions, VideoParams, WarmStartSettings};
 pub use crate::plan::Plan;

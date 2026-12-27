@@ -19,7 +19,7 @@
 use std::path::Path;
 
 use freesynth_core::Preset;
-use freesynth_video::{Backend, pattern_path};
+use freesynth_video::{Backend, MAX_FRAME_DIGITS, pattern_path};
 
 use crate::error::Error;
 use crate::paths::{for_project, to_project_string};
@@ -223,16 +223,18 @@ pub fn convert_pattern(stored: &str) -> (String, Option<String>) {
                 break;
             }
         }
-        match chars.next() {
-            Some('%') if spec.is_empty() => out.push('%'),
-            Some('d') if !converted => {
-                let width: usize = spec.trim_start_matches('0').parse().unwrap_or(1).max(1);
+        let digits = spec.trim_start_matches('0');
+        // `None` for a width that no file name can have.
+        let width = if digits.is_empty() { Some(1) } else { digits.parse().ok().filter(|&w| w <= MAX_FRAME_DIGITS) };
+        match (chars.next(), width) {
+            (Some('%'), _) if spec.is_empty() => out.push('%'),
+            (Some('d'), Some(width)) if !converted => {
                 out.push('[');
                 out.extend(std::iter::repeat_n('#', width));
                 out.push(']');
                 converted = true;
             }
-            other => {
+            (other, _) => {
                 warning = Some(format!("the pattern '{stored}' holds a '%' sequence that was kept as written"));
                 out.push('%');
                 out.push_str(&spec);
@@ -541,6 +543,10 @@ pub(crate) mod tests {
         assert_eq!(convert_pattern("v\\%04d.png").0, "v/[####].png");
         assert_eq!(convert_pattern("v/%d.png").0, "v/[#].png");
         assert_eq!(convert_pattern("100%%\\[##].png").0, "100%/[##].png");
+        for wide in ["v/%03000000000d.png", "v/%99999999999999999999999d.png"] {
+            let (kept, warning) = convert_pattern(wide);
+            assert!(kept == wide && warning.is_some(), "{kept}");
+        }
         let (kept, warning) = convert_pattern("v/%s_[##].png");
         assert_eq!(kept, "v/%s_[##].png");
         assert!(warning.is_some());

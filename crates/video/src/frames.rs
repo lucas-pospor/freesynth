@@ -146,6 +146,9 @@ impl ImageSequence {
     }
 }
 
+/// The longest run of `#` in a frame pattern: file systems allow names of about 255 bytes.
+pub const MAX_FRAME_DIGITS: usize = 200;
+
 /// Splits a frame pattern into directory, file name prefix, number width and suffix.
 fn split_pattern(pattern: &Path) -> Result<(PathBuf, String, usize, String), VideoError> {
     let name = pattern
@@ -157,6 +160,9 @@ fn split_pattern(pattern: &Path) -> Result<(PathBuf, String, usize, String), Vid
     };
     let start = name[..end].trim_end_matches('#').len();
     let width = end + 1 - start;
+    if width > MAX_FRAME_DIGITS {
+        return invalid(format!("a frame pattern has {width} '#' in a row (at most {MAX_FRAME_DIGITS})"));
+    }
     let (mut prefix, mut suffix) = (&name[..start], &name[end + 1..]);
     if prefix.ends_with('[') && suffix.starts_with(']') {
         prefix = &prefix[..prefix.len() - 1];
@@ -427,6 +433,8 @@ mod tests {
         assert_eq!((prefix.as_str(), width, suffix.as_str()), ("", 2, ".jpg"));
         assert_eq!(pattern_path("out/[###].png", 7).unwrap(), PathBuf::from("out/007.png"));
         assert_eq!(pattern_path("out/x#.png", 123).unwrap(), PathBuf::from("out/x123.png"));
+        assert!(pattern_path(format!("out/{}.png", "#".repeat(MAX_FRAME_DIGITS)), 1).is_ok());
+        assert!(pattern_path(format!("out/{}.png", "#".repeat(70_000)), 1).is_err());
         assert!(split_pattern(Path::new("out/frame.png")).is_err());
         assert_eq!(trailing_number("frame_0042"), Some(("frame_", "0042")));
         assert_eq!(trailing_number("frame"), None);
