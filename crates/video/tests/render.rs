@@ -1,6 +1,7 @@
 //! End-to-end renders of small generated scenes. GPU tests skip without an adapter or when
 //! `FREESYNTH_NO_GPU` is set.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -701,4 +702,34 @@ fn sixteen_bit_keyframes_give_16_bit_frames() {
     let out16 = sink.into_frames16();
     assert_eq!(out16.len(), 7);
     assert!([0, 6].iter().all(|t| out16[t].data().iter().all(|v| v % 257 == 0)));
+}
+
+/// Rendering some frames gives exactly those frames of the full render, with fewer syntheses.
+#[test]
+fn only_frames_match_the_full_render() {
+    let (w, h) = (80, 56);
+    let (frames, truth) = scene(w, h, 12);
+    let key = |frame: usize| Keyframe { frame, style: truth[frame].clone() };
+    let shot = Shot { frames: &frames, keyframes: vec![key(2), key(8)], mask: None, range: None };
+    let device = ComputeDevice::cpu();
+    for blend in [BlendMode::Linear, BlendMode::Adaptive, BlendMode::Layered] {
+        let warm_start = (blend == BlendMode::Adaptive).then(WarmStartSettings::default);
+        let params = VideoParams { blend, warm_start, synthesis: deterministic(), ..fast_params() };
+        let full = MemorySink::new();
+        let stats = Renderer::new(&device, params.clone()).render(&shot, &full).unwrap();
+        assert_eq!(stats.syntheses, 2 + 2 + 2 * 5 + 3);
+        let full = full.into_frames();
+        // (frames, syntheses): lead-in, inside the interval, a keyframe alone, lead-out.
+        for (only, syntheses) in [(vec![1], 2), (vec![4, 5], 2 + 3 + 4), (vec![8], 1), (vec![2, 9], 3)] {
+            let sink = MemorySink::new();
+            let set: BTreeSet<usize> = only.iter().copied().collect();
+            let stats = Renderer::new(&device, params.clone()).only_frames(&set).render(&shot, &sink).unwrap();
+            assert_eq!((stats.syntheses, stats.frames), (syntheses, only.len()), "{blend:?} {only:?}");
+            let part = sink.into_frames();
+            assert_eq!(part.keys().copied().collect::<Vec<_>>(), only);
+            for (t, image) in &part {
+                assert!(*image == full[t], "{blend:?}: frame {t} differs from the full render");
+            }
+        }
+    }
 }

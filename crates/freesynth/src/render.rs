@@ -450,9 +450,11 @@ pub(crate) fn render_project(
             .iter()
             .map(|&(a, b)| {
                 let inside: Vec<usize> = keyframe_frames.iter().copied().filter(|k| (a..=b).contains(k)).collect();
-                Plan::new(a, b, &inside)
+                let mut run = Plan::new(a, b, &inside)?;
+                run.limit_to(&dirty);
+                Ok(run)
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, Error>>()?;
         let syntheses: usize = run_plans.iter().map(Plan::num_syntheses).sum();
         let frames_total = last - first + 1;
         report(&Event::Planned {
@@ -589,6 +591,7 @@ pub(crate) fn render_project(
                     };
                     let run_stats = session.run_shot(
                         &shot,
+                        Some(&dirty),
                         params.clone(),
                         prepared.keyframes16.as_deref(),
                         &cache_dir,

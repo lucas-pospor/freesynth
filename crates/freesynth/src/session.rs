@@ -1,5 +1,6 @@
 //! Render sessions: a device kept open across renders.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -194,7 +195,7 @@ impl Session {
         let inputs: Vec<&Input> = std::iter::once(&prepared.frames).chain(prepared.mask.as_ref()).collect();
         let keyframes16 = prepared.keyframes16.as_deref();
         let result = with_decodes(&inputs, &|_| {}, cancel, || {
-            self.run_shot(&shot, params, keyframes16, &cache_dir, sink, progress, cancel)
+            self.run_shot(&shot, None, params, keyframes16, &cache_dir, sink, progress, cancel)
         });
         // Remove the cache directory if the render left it empty.
         if self.options.cache_dir.is_none() {
@@ -204,11 +205,13 @@ impl Session {
         result
     }
 
-    /// Runs `shot` (at 16 bits with `keyframes16`), spilling into `cache_dir/spill`.
+    /// Runs `shot`, or only the frames `only` of it (at 16 bits with `keyframes16`), spilling into
+    /// `cache_dir/spill`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_shot(
         &self,
         shot: &Shot<'_>,
+        only: Option<&BTreeSet<usize>>,
         params: VideoParams,
         keyframes16: Option<&[Keyframe16]>,
         cache_dir: &Path,
@@ -217,7 +220,7 @@ impl Session {
         cancel: &CancelToken,
     ) -> Result<RenderStats, Error> {
         let options = self.options.render_options(Some(cache_dir.join("spill")));
-        self.run(shot, params, keyframes16, options, sink, progress, cancel)
+        self.run(shot, only, params, keyframes16, options, sink, progress, cancel)
     }
 
     /// Renders a shot whose frames, masks and keyframes the host holds (in memory, or behind
@@ -233,13 +236,14 @@ impl Session {
         cancel: &CancelToken,
     ) -> Result<RenderStats, Error> {
         let spill_dir = self.options.cache_dir.clone().or_else(crate::paths::user_cache_dir).map(|d| d.join("spill"));
-        self.run(shot, params, None, self.options.render_options(spill_dir), sink, progress, cancel)
+        self.run(shot, None, params, None, self.options.render_options(spill_dir), sink, progress, cancel)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         shot: &Shot<'_>,
+        only: Option<&BTreeSet<usize>>,
         params: VideoParams,
         keyframes16: Option<&[Keyframe16]>,
         options: RenderOptions,
@@ -250,6 +254,9 @@ impl Session {
         let mut renderer = Renderer::new(&self.device, params).options(options).cancel_token(cancel.clone());
         if let Some(p) = progress {
             renderer = renderer.on_progress(p);
+        }
+        if let Some(frames) = only {
+            renderer = renderer.only_frames(frames);
         }
         if let Some(k) = keyframes16 {
             renderer = renderer.keyframes16(k);

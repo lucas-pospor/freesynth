@@ -1,7 +1,7 @@
 //! The renderer: runs a shot's keyframe chains concurrently, blends their passes and writes the
 //! output frames.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -433,6 +433,7 @@ pub struct Renderer<'a> {
     cancel: CancelToken,
     blender: Option<&'a dyn Blender>,
     keyframes16: Option<&'a [Keyframe16]>,
+    only: Option<&'a BTreeSet<usize>>,
 }
 
 impl<'a> Renderer<'a> {
@@ -455,6 +456,7 @@ impl<'a> Renderer<'a> {
             cancel: CancelToken::new(),
             blender: None,
             keyframes16: None,
+            only: None,
         }
     }
 
@@ -487,6 +489,13 @@ impl<'a> Renderer<'a> {
         self
     }
 
+    /// Renders only these frames of the shot, without the syntheses that none of them needs
+    /// ([`Plan::limit_to`]). They come out as they would in a render of the whole shot.
+    pub fn only_frames(mut self, frames: &'a BTreeSet<usize>) -> Self {
+        self.only = Some(frames);
+        self
+    }
+
     /// Stops the render when `token` is cancelled.
     pub fn cancel_token(mut self, token: CancelToken) -> Self {
         self.cancel = token;
@@ -506,8 +515,8 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Renders `shot` into `sink`. Every frame of the range is written exactly once, in no
-    /// particular order.
+    /// Renders `shot` into `sink`. Every frame of the range (or of
+    /// [`only_frames`](Self::only_frames)) is written exactly once, in no particular order.
     pub fn render(&self, shot: &Shot<'_>, sink: &dyn FrameSink) -> Result<RenderStats, VideoError> {
         let start = Instant::now();
         self.params.validate()?;
@@ -522,7 +531,10 @@ impl<'a> Renderer<'a> {
         }
         let mut keys = shot.keyframes.clone();
         keys.sort_by_key(|k| k.frame);
-        let plan = Plan::new(first, last, &keys.iter().map(|k| k.frame).collect::<Vec<_>>())?;
+        let mut plan = Plan::new(first, last, &keys.iter().map(|k| k.frame).collect::<Vec<_>>())?;
+        if let Some(only) = self.only {
+            plan.limit_to(only);
+        }
 
         let o = &self.options;
         // Declared before the stores, so that it is dropped after them.
@@ -574,7 +586,8 @@ impl<'a> Renderer<'a> {
             FlowBackend::Cpu => &cpu,
         };
         // Keyframes first: a chain waits for its keyframe's frame, which must already be taken.
-        let mut tasks: VecDeque<Task> = (0..plan.keyframes.len()).map(Task::Keyframe).collect();
+        let mut tasks: VecDeque<Task> =
+            (0..plan.keyframes.len()).filter(|&i| plan.needs_keyframe(i)).map(Task::Keyframe).collect();
         tasks.extend((0..plan.chains.len()).map(Task::Chain));
         let job = Job {
             size,
@@ -604,7 +617,7 @@ impl<'a> Renderer<'a> {
             plan,
         };
         self.report(Progress::Started {
-            frames: job.plan.num_frames(),
+            frames: job.plan.num_outputs(),
             syntheses: job.plan.num_syntheses(),
             chains: job.plan.chains.len(),
             parallel,
@@ -639,7 +652,7 @@ impl<'a> Renderer<'a> {
             frame_cache: job.frames.stats(),
             buffers: job.buffers.stats(),
         };
-        let expected = job.plan.num_frames();
+        let expected = job.plan.num_outputs();
         let error = job.error.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Dropping the stores deletes their spill files and directories, then the render's own.
         drop(job);
@@ -676,7 +689,7 @@ impl<'a> Renderer<'a> {
             .unwrap_or_else(|e| Err(panicked("the blend or the frame sink", &*e)))
             .and_then(|()| {
                 let done = job.written.fetch_add(1, Ordering::Relaxed) + 1;
-                self.report(Progress::Written { frame, done, total: job.plan.num_frames() })
+                self.report(Progress::Written { frame, done, total: job.plan.num_outputs() })
             });
             if let Err(e) = written {
                 job.fail(e);
@@ -826,6 +839,9 @@ impl<'a> Renderer<'a> {
         let extras = self.extras(job, key, None);
         let out = self.synthesize(job, &input, &extras, k, key, false)?;
         let _ = slot.set(Some(Arc::new(KeyResult { image: (*out.image).clone(), nnf: out.nnf })));
+        if !job.plan.is_output(k) {
+            return Ok(()); // it only starts chains
+        }
         let image = match (self.params.keyframe_output, &job.styles16) {
             (KeyframeOutput::Synthesized, _) => out.output,
             (KeyframeOutput::Painting, Some(styles16)) => Frame::Sixteen(Arc::clone(&styles16[key])),
@@ -918,6 +934,9 @@ impl<'a> Renderer<'a> {
             prev = to_rgba(&image);
             prev_nnf = nnf;
             prev_gray = gray;
+            if !job.plan.is_output(t) {
+                continue; // only on the way to an output frame
+            }
             match chain.output {
                 ChainOutput::Direct => emit(tx, t, out)?,
                 ChainOutput::Blend { interval, pass } => {

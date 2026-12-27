@@ -110,6 +110,8 @@ fn editing_a_keyframe_re_renders_only_its_reach() {
     std::fs::remove_file(dir.join("out/00003.png")).unwrap();
     let fix = session.render(&project, None, &CancelToken::new()).unwrap();
     assert_eq!((fix.rendered, fix.runs.clone()), (1, vec![(0, 6)]));
+    // Both keyframes and the two passes as far as frame 3 (1-3 and 5-3).
+    assert_eq!(fix.syntheses, 2 + 3 + 3);
 
     // Forcing a keyframe, a range or everything.
     let mut request = RenderRequest::default();

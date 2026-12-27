@@ -12,6 +12,7 @@
 //! That is at most `2n` chains, each limited to its interval, and every chain is independent
 //! of the others once its keyframe frame exists, so all of them can run at the same time.
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use crate::error::{VideoError, invalid};
@@ -97,6 +98,8 @@ pub struct Plan {
     pub intervals: Vec<Interval>,
     /// The chains, ordered so that the two passes of an interval are next to each other.
     pub chains: Vec<Chain>,
+    /// The frames to output, when not all of them ([`limit_to`](Self::limit_to)).
+    outputs: Option<BTreeSet<usize>>,
 }
 
 impl Plan {
@@ -157,23 +160,55 @@ impl Plan {
                 output: ChainOutput::Direct,
             });
         }
-        Ok(Self { frames: first..=last, keyframes: keys, intervals, chains })
+        Ok(Self { frames: first..=last, keyframes: keys, intervals, chains, outputs: None })
     }
 
-    /// Number of output frames.
+    /// Outputs only `frames` (those outside the shot are ignored) and drops the syntheses that
+    /// none of them needs. Each frame of a chain follows from the one before it, so a chain is
+    /// cut after the last output frame on its way. The frames that remain do not change.
+    pub fn limit_to(&mut self, frames: &BTreeSet<usize>) {
+        let outputs: BTreeSet<usize> = frames.range(self.frames.clone()).copied().collect();
+        self.chains.retain_mut(|c| {
+            let mut wanted = outputs.range(c.start.min(c.end)..=c.start.max(c.end));
+            let last = match c.direction {
+                Direction::Forward => wanted.next_back(),
+                Direction::Backward => wanted.next(),
+            };
+            last.map(|&t| c.end = t).is_some()
+        });
+        self.outputs = Some(outputs);
+    }
+
+    /// Whether frame `t` of the shot is output.
+    pub fn is_output(&self, t: usize) -> bool {
+        self.outputs.as_ref().is_none_or(|o| o.contains(&t))
+    }
+
+    /// Whether the synthesis of keyframe `i` is needed: for its own frame or to start a chain.
+    pub fn needs_keyframe(&self, i: usize) -> bool {
+        self.is_output(self.keyframes[i]) || self.chains.iter().any(|c| c.keyframe == i)
+    }
+
+    /// Number of frames in the shot.
     pub fn num_frames(&self) -> usize {
         self.frames.end() - self.frames.start() + 1
     }
 
-    /// Number of syntheses: one per keyframe plus every chain frame.
-    pub fn num_syntheses(&self) -> usize {
-        self.keyframes.len() + self.chains.iter().map(Chain::num_frames).sum::<usize>()
+    /// Number of output frames.
+    pub fn num_outputs(&self) -> usize {
+        self.outputs.as_ref().map_or_else(|| self.num_frames(), BTreeSet::len)
     }
 
-    /// Number of frames made by blending two passes (the frames strictly between neighbouring
+    /// Number of syntheses: one per keyframe needed plus every chain frame.
+    pub fn num_syntheses(&self) -> usize {
+        (0..self.keyframes.len()).filter(|&i| self.needs_keyframe(i)).count()
+            + self.chains.iter().map(Chain::num_frames).sum::<usize>()
+    }
+
+    /// Number of output frames made by blending two passes (those strictly between neighbouring
     /// keyframes). At most this many synthesized frames wait for their partner at once.
     pub fn num_blended_frames(&self) -> usize {
-        self.intervals.iter().map(|iv| iv.end - iv.start - 1).sum()
+        self.intervals.iter().map(|iv| (iv.start + 1..iv.end).filter(|&t| self.is_output(t)).count()).sum()
     }
 }
 
@@ -226,6 +261,38 @@ mod tests {
         assert_eq!(p.chains.len(), 1);
         assert_eq!(p.num_syntheses(), 5);
         assert_eq!(Plan::new(3, 3, &[3]).unwrap().chains.len(), 0);
+    }
+
+    #[test]
+    fn limited_plans_cut_their_chains() {
+        let limited = |first, last, keys: &[usize], frames: &[usize]| {
+            let mut p = Plan::new(first, last, keys).unwrap();
+            p.limit_to(&frames.iter().copied().collect());
+            p
+        };
+        let chains = |p: &Plan| p.chains.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>();
+        // One keyframe: only the way to the last output frame.
+        let p = limited(0, 59, &[0], &[0, 1]);
+        assert_eq!(chains(&p), [(1, 1)]);
+        assert_eq!((p.num_syntheses(), p.num_outputs(), p.num_blended_frames()), (2, 2, 0));
+        // Between keyframes, both passes stop at the last output frame on their way.
+        let p = limited(0, 10, &[0, 10], &[2, 4, 99]);
+        assert_eq!(chains(&p), [(1, 4), (9, 2)]);
+        assert_eq!((p.num_syntheses(), p.num_outputs(), p.num_blended_frames()), (2 + 4 + 8, 2, 2));
+        assert!(p.is_output(2) && !p.is_output(3) && !p.is_output(0));
+        assert_eq!(p.intervals[0].alpha(5), 0.5);
+        // Lead-in, lead-out and keyframes that nothing needs.
+        let p = limited(0, 30, &[10, 20], &[8, 9]);
+        assert_eq!(chains(&p), [(9, 8)]);
+        assert!(p.needs_keyframe(0) && !p.needs_keyframe(1));
+        assert_eq!(p.num_syntheses(), 3);
+        let p = limited(0, 30, &[10, 20], &[20]);
+        assert_eq!((p.chains.len(), p.num_syntheses()), (0, 1));
+        // Every frame: nothing changes.
+        let (full, all) = (Plan::new(0, 30, &[10, 20]).unwrap(), (0..=30).collect::<Vec<_>>());
+        let p = limited(0, 30, &[10, 20], &all);
+        assert_eq!((p.chains, p.keyframes), (full.chains.clone(), full.keyframes.clone()));
+        assert_eq!(full.num_syntheses(), 2 + 10 + 2 * 9 + 10);
     }
 
     #[test]

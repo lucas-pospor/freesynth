@@ -13,7 +13,9 @@
 //! *dirty*. Paths are stored relative to the project's directory, so that a project folder
 //! moved as a whole keeps its cache. Dirty frames are grouped into the smallest set of shot segments that reproduce
 //! them ([`dirty_runs`]): editing one keyframe dirties its own chains and the blends next to
-//! it, which is the range between its two neighbouring keyframes, and nothing else.
+//! it, which is the range between its two neighbouring keyframes, and nothing else. Within a
+//! segment, each chain runs only as far as the last dirty frame on its way
+//! ([`Plan::limit_to`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
