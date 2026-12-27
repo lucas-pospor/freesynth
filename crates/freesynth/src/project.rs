@@ -73,7 +73,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use freesynth_core::{Params, Preset};
-use freesynth_media::{BitDepth, Codec, ColourTags, MediaError, is_video_path};
+use freesynth_media::{BitDepth, Codec, ColourTags, MediaError, Rational, is_video_path};
 use freesynth_video::{
     Backend, BlendMode, BlendSettings, GuideWeights, KeyframeOutput, VideoError, VideoParams, WarmStartSettings,
 };
@@ -754,9 +754,9 @@ impl Project {
             return Err(Error::Project(format!("media.first ({first}) is after media.last ({last})")));
         }
         if let Some(fps) = self.media.fps
-            && !(fps.is_finite() && fps > 0.0)
+            && Rational::approximate(fps).is_none()
         {
-            return Err(Error::Project(format!("media.fps must be positive, not {fps}")));
+            return Err(Error::Project(format!("media.fps must be from 0.001 to 1000000, not {fps}")));
         }
         let depth = o.depth()?;
         if !o.frames.is_empty() && is_video_path(&o.frames) {
@@ -1171,6 +1171,12 @@ mod tests {
         p.guides.video = 0.0;
         assert!(p.validate().is_err());
         p.guides.video = 4.0;
+        for bad in [0.0, -1.0, 0.0001, 1e300, f64::NAN] {
+            p.media.fps = Some(bad);
+            assert!(p.validate().unwrap_err().to_string().contains("media.fps must be from 0.001"), "{bad}");
+        }
+        p.media.fps = Some(0.5);
+        p.validate().unwrap();
         for bad in [0, 1, 4] {
             p.engine.patch_size = bad;
             assert!(p.validate().unwrap_err().to_string().contains("patch_size must be odd"), "{bad}");
