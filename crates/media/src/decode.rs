@@ -6,7 +6,7 @@ use std::process::{Child, ChildStdout, Stdio};
 
 use freesynth_core::Image;
 
-use crate::colour::ColourTags;
+use crate::colour::{ColourTags, is_rgb_format};
 use crate::error::MediaError;
 use crate::ffmpeg::{Ffmpeg, StderrDrain, input_args, wait_child};
 use crate::probe::VideoInfo;
@@ -52,11 +52,28 @@ impl VideoDecoder {
         if skip > 0 {
             filter.push_str(&format!("select=gte(n\\,{skip}),"));
         }
+        // RGB frames have no matrix. Naming one makes swscale take RGB of more than 8 bits through
+        // YUV with it, which shifts the colours.
+        let mut matrix = String::new();
+        if !is_rgb_format(&info.pix_fmt) {
+            if let Some(name) = colour.unsupported_matrix() {
+                return Err(MediaError::Unsupported(format!(
+                    "'{}' uses the colour matrix '{name}', which cannot be converted to RGB; convert the video to \
+                     BT.709 first",
+                    path.display()
+                )));
+            }
+            // swscale refuses frames whose own tag names a matrix it lacks, whatever the scale
+            // filter asks for: give them the tag of the matrix in use.
+            if info.colour.needs_retagging() {
+                filter.push_str(&format!("setparams=colorspace={},", colour.swscale_colorspace()));
+            }
+            matrix = format!("in_color_matrix={}:", colour.swscale_matrix());
+        }
         filter.push_str(&format!(
-            "scale=w={}:h={}:in_color_matrix={}:in_range={}:flags=bicubic+accurate_rnd+full_chroma_int,format=rgba",
+            "scale=w={}:h={}:{matrix}in_range={}:flags=bicubic+accurate_rnd+full_chroma_int,format=rgba",
             info.width,
             info.height,
-            colour.swscale_matrix(),
             colour.swscale_range()
         ));
         let mut cmd = ff.ffmpeg();

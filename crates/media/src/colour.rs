@@ -198,6 +198,29 @@ impl ColourTags {
         }
     }
 
+    /// The matrix when it is one that frames cannot be converted with (`ycgco`, `ictcp`, ...).
+    pub(crate) fn unsupported_matrix(&self) -> Option<&str> {
+        self.matrix.as_deref().filter(|m| {
+            !matches!(*m, "bt709" | "smpte170m" | "bt470bg" | "bt2020nc" | "bt2020c" | "smpte240m" | "fcc" | "gbr")
+        })
+    }
+
+    /// True when these stored tags name a matrix that swscale does not take from a frame, so
+    /// that YUV frames carrying it need the tag replaced
+    /// ([`swscale_colorspace`](Self::swscale_colorspace)).
+    pub(crate) fn needs_retagging(&self) -> bool {
+        matches!(self.matrix.as_deref(), Some("bt2020c" | "gbr")) || self.unsupported_matrix().is_some()
+    }
+
+    /// The `colorspace` tag that stands for [`swscale_matrix`](Self::swscale_matrix).
+    pub(crate) fn swscale_colorspace(&self) -> &'static str {
+        match self.swscale_matrix() {
+            "bt601" => "smpte170m",
+            "bt2020" => "bt2020nc",
+            other => other,
+        }
+    }
+
     /// The swscale name of the range.
     pub(crate) fn swscale_range(&self) -> &'static str {
         match self.range.as_deref() {

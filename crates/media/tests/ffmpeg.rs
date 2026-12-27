@@ -186,3 +186,63 @@ fn failures_are_clear() {
     assert!(matches!(missing, MediaError::FfmpegMissing(_)), "{missing}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// RGB video of more than 8 bits decodes to the colours it holds, whatever matrix the tags name.
+#[test]
+fn high_bit_depth_rgb_keeps_its_colours() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = scratch("rgb16");
+    // Not lower: ffmpeg 6.1 damages FFV1 frames with fewer rows than the encoder has slices.
+    let (w, h) = (16, 16);
+    let colours = [[200u8, 60, 30, 255], [255, 0, 0, 255], [0, 0, 255, 255], [30, 60, 200, 255]];
+    let img = Image::from_raw(w, h, 4, (0..w * h).flat_map(|i| colours[i / w / 4]).collect());
+    for codec in [Codec::Ffv1, Codec::Png] {
+        let path = dir.join(format!("{}.mkv", codec.name()));
+        let settings = EncodeSettings { codec, depth: BitDepth::Sixteen, ..EncodeSettings::default() };
+        let mut enc = VideoEncoder::create(&ff, &path, w, h, &settings).unwrap();
+        enc.write(&img).unwrap();
+        enc.finish().unwrap();
+        let info = probe(&ff, &path).unwrap();
+        for tags in [info.decode_colour(), ColourTags { matrix: Some("bt709".into()), ..info.decode_colour() }] {
+            let back = VideoDecoder::open(&ff, &path, &info, &tags).unwrap().next().unwrap().unwrap();
+            let worst = back.data().iter().zip(img.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 1, "{codec:?} ({}), {tags:?}: largest difference {worst}", info.pix_fmt);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A matrix tag that swscale does not take from a frame does not stop the decode when the frames
+/// can be converted, and is named in the error when they cannot.
+#[test]
+fn unusual_matrix_tags() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = scratch("matrix");
+    let (w, h) = (64, 48);
+    // The same samples under different tags. FFV1 in Matroska stores the tag as it is.
+    let tagged = |tag: &str| {
+        let path = dir.join(format!("{tag}.mkv"));
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc=s={w}x{h}:d=0.1:r=10")])
+            .args(["-vf", &format!("format=yuv444p,setparams=colorspace={tag}:range=tv"), "-c:v", "ffv1"])
+            .arg(&path)
+            .output();
+        let ok = out.is_ok_and(|o| o.status.success());
+        ok.then(|| (probe(&ff, &path).unwrap(), path))
+    };
+    let (Some(nc), Some(c), Some(ycgco)) = (tagged("bt2020nc"), tagged("bt2020c"), tagged("ycgco")) else {
+        eprintln!("skipped: no ffmpeg command");
+        return;
+    };
+    assert_eq!(c.0.colour.matrix.as_deref(), Some("bt2020c"));
+    let decode = |(info, path): &(freesynth_media::VideoInfo, PathBuf), tags: &ColourTags| {
+        VideoDecoder::open(&ff, path, info, tags).map(|mut d| d.next().unwrap().unwrap())
+    };
+    let expected = decode(&nc, &nc.0.decode_colour()).unwrap();
+    assert_eq!(decode(&c, &c.0.decode_colour()).unwrap(), expected);
+    let err = decode(&ycgco, &ycgco.0.decode_colour()).expect_err("YCgCo is refused").to_string();
+    assert!(err.contains("ycgco"), "{err}");
+    // Tags set in the project replace a wrong one in the file.
+    assert_eq!(decode(&ycgco, &nc.0.decode_colour()).unwrap(), expected);
+    std::fs::remove_dir_all(dir).unwrap();
+}

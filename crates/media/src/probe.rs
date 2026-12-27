@@ -196,22 +196,29 @@ pub fn probe(ff: &Ffmpeg, path: &Path) -> Result<VideoInfo, MediaError> {
     let time_base = s.time_base.as_deref().and_then(Rational::parse).unwrap_or(Rational::new(1, 90000));
     let pts = pts?;
     let frame_count = if pts.is_empty() { s.nb_frames.and_then(|n| n.parse().ok()).unwrap_or(0) } else { pts.len() };
+    let mut colour = ColourTags::from_probe(
+        s.color_space.as_deref(),
+        s.color_range.as_deref(),
+        s.color_primaries.as_deref(),
+        s.color_transfer.as_deref(),
+    );
+    let codec = s.codec_name.unwrap_or_default();
+    // ProRes does not store its range, which is limited by convention. Not every ffprobe version
+    // says so (7.1 does not).
+    if codec == "prores" {
+        colour.range.get_or_insert_with(|| "tv".to_owned());
+    }
     Ok(VideoInfo {
         width,
         height,
-        codec: s.codec_name.unwrap_or_default(),
+        codec,
         has_alpha: has_alpha_format(&pix_fmt),
         pix_fmt,
         frame_rate,
         time_base,
         pts,
         frame_count,
-        colour: ColourTags::from_probe(
-            s.color_space.as_deref(),
-            s.color_range.as_deref(),
-            s.color_primaries.as_deref(),
-            s.color_transfer.as_deref(),
-        ),
+        colour,
         rotation,
         has_audio,
     })

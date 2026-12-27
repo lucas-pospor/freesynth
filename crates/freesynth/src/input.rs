@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use freesynth_core::Image;
 use freesynth_media::{
-    BitDepth, ColourTags, Ffmpeg, MediaError, VideoDecoder, VideoInfo, is_video_path, probe, save_png,
+    BitDepth, ColourTags, Ffmpeg, MediaError, VideoDecoder, VideoInfo, is_rgb_format, is_video_path, probe, save_png,
 };
 use freesynth_video::{CancelToken, FrameSource, ImageSequence, VideoError};
 use serde::{Deserialize, Serialize};
@@ -442,7 +442,9 @@ impl Opener<'_> {
         // reported by the caller, against the whole video.
         let skip = range.0.map_or(0, |f| f.saturating_sub(start_number)).min(info.frame_count - 1);
         let end = range.1.map(|l| l.saturating_sub(start_number)).filter(|&e| e + 1 < info.frame_count);
-        let decode_key = Hasher::new("decode").hash(&video_hash).str(&format!("{tags:?}")).finish();
+        // RGB videos have a key of their own: earlier versions cached them with shifted colours.
+        let kind = if is_rgb_format(&info.pix_fmt) { "decode-rgb" } else { "decode" };
+        let decode_key = Hasher::new(kind).hash(&video_hash).str(&format!("{tags:?}")).finish();
         let parent = self.cache_dir.join("decoded");
         let dir = parent.join(format!("{role}-{}", decode_key.short()));
         let index: Option<DecodedIndex> = fs::read(dir.join("index.json"))
