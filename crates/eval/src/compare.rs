@@ -191,6 +191,10 @@ pub fn compare_reports(
                     continue;
                 }
                 match (a[0].1.samples.get(&m), b[0].1.samples.get(&m)) {
+                    (Some(sa), Some(sb)) if sa.values.is_empty() && sb.values.is_empty() => {
+                        skipped.push((m, "no unit has a value".into()));
+                        continue;
+                    }
                     (Some(sa), Some(sb)) if sa.key == sb.key && sa.values.len() == sb.values.len() => {
                         block = block_length(&sa.key);
                         (sa.values.clone(), sb.values.clone())

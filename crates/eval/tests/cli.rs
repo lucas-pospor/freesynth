@@ -255,6 +255,38 @@ fn sharpness_and_temporal() {
         &bw,
     ]);
 
+    // Flows that leave the frame give no warping error at all: that metric is left out, and the
+    // reports still compare on the others.
+    for d in ["out_fw", "out_bw"] {
+        std::fs::create_dir_all(s.0.join(d)).unwrap();
+        for t in 0..n - 1 {
+            save_flo(&FlowField::constant(w, h, [1000.0, 0.0]), s.path(&format!("{d}/{t:05}.flo"))).unwrap();
+        }
+    }
+    for name in ["frames", "flicker"] {
+        run(&[
+            "temporal",
+            "--frames",
+            &s.path(name),
+            "--flow-fw",
+            &s.path("out_fw"),
+            "--flow-bw",
+            &s.path("out_bw"),
+            "--json",
+            &s.path(&format!("{name}_out.json")),
+        ]);
+    }
+    let mut a = report(&s.path("frames_out.json"));
+    assert!(!a.samples.contains_key("warp1") && a.metrics.contains_key("global_flicker"));
+    // Reports of earlier versions hold empty lists.
+    let mut b = report(&s.path("flicker_out.json"));
+    for r in [&mut a, &mut b] {
+        r.samples("warp1", "none", Vec::new()).samples("other", "k", vec![1.0, 2.0, 3.0]);
+    }
+    std::fs::write(s.path("a_old.json"), a.to_json()).unwrap();
+    std::fs::write(s.path("b_old.json"), b.to_json()).unwrap();
+    run(&["compare", &s.path("a_old.json"), &s.path("b_old.json")]);
+
     // Two runs in the usual <run>/frames layout are named after the run, not both 'frames'.
     for run_dir in ["runA/frames", "runB/frames"] {
         std::fs::create_dir_all(s.0.join(run_dir)).unwrap();

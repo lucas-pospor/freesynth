@@ -692,7 +692,9 @@ fn cmd_temporal(mut args: Args) -> Res<()> {
             if let Some(m) = mean {
                 report.metric(&format!("warp{g}"), m);
             }
-            report.samples(&format!("warp{g}"), key, kept);
+            if !kept.is_empty() {
+                report.samples(&format!("warp{g}"), key, kept);
+            }
         }
         for (g, fr) in &result.mask_frac {
             report.metric(&format!("mask_frac{g}"), fr.iter().sum::<f64>() / fr.len() as f64);
