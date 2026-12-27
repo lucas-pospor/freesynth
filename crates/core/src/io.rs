@@ -147,12 +147,26 @@ fn color_type(img: &Image) -> Result<ExtendedColorType, Error> {
     })
 }
 
+/// Encodes an image in memory and writes the file in one go. `image::save_buffer` writes through a
+/// buffer whose last part is written on drop, where an error (a full disk) is lost.
+fn write_image(
+    path: &Path,
+    bytes: &[u8],
+    width: usize,
+    height: usize,
+    color: ExtendedColorType,
+    format: ImageFormat,
+) -> Result<(), Error> {
+    let mut file = Cursor::new(Vec::new());
+    image::write_buffer_with_format(&mut file, bytes, width as u32, height as u32, color, format)?;
+    std::fs::write(path, file.into_inner()).map_err(|e| Error::Image(ImageError::IoError(e)))
+}
+
 /// Saves a 1- to 4-channel image (grey, grey+alpha, RGB, RGBA) as PNG, whatever the file name,
 /// like the 2019 tool (`stbi_write_png`).
 pub fn save_png(img: &Image, path: impl AsRef<Path>) -> Result<(), Error> {
     let color = color_type(img)?;
-    image::save_buffer_with_format(path, img.data(), img.width() as u32, img.height() as u32, color, ImageFormat::Png)?;
-    Ok(())
+    write_image(path.as_ref(), img.data(), img.width(), img.height(), color, ImageFormat::Png)
 }
 
 /// Saves a 1- to 4-channel 16-bit image (grey, grey+alpha, RGB, RGBA) as a 16-bit PNG.
@@ -166,16 +180,15 @@ pub fn save_png16(img: &Image16, path: impl AsRef<Path>) -> Result<(), Error> {
     };
     // The encoder takes native-endian sample bytes.
     let bytes: Vec<u8> = img.data().iter().flat_map(|v| v.to_ne_bytes()).collect();
-    image::save_buffer_with_format(path, &bytes, img.width() as u32, img.height() as u32, color, ImageFormat::Png)?;
-    Ok(())
+    write_image(path.as_ref(), &bytes, img.width(), img.height(), color, ImageFormat::Png)
 }
 
 /// Saves a 1- to 4-channel image (grey, grey+alpha, RGB, RGBA) in the format given by the file
 /// extension (PNG, JPEG, BMP or TGA). Use [`save_png`] for the 2019 tool's behaviour.
 pub fn save(img: &Image, path: impl AsRef<Path>) -> Result<(), Error> {
     let color = color_type(img)?;
-    image::save_buffer(path, img.data(), img.width() as u32, img.height() as u32, color)?;
-    Ok(())
+    let format = ImageFormat::from_path(path.as_ref())?;
+    write_image(path.as_ref(), img.data(), img.width(), img.height(), color, format)
 }
 
 /// Magic bytes at the start of an NNF file.
@@ -471,5 +484,21 @@ mod tests {
         let mut buf = Vec::new();
         write_nnf(&empty, &mut buf).unwrap();
         assert_eq!(read_nnf(buf.as_slice()).unwrap(), empty);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_disk_is_an_error() {
+        let full = Path::new("/dev/full");
+        assert!(save_png(&Image::new(2, 2, 3), full).is_err());
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["png", "bmp", "tga", "jpg"] {
+            let link = dir.join(format!("full-{}.{ext}", std::process::id()));
+            std::os::unix::fs::symlink(full, &link).unwrap();
+            let result = save(&Image::new(2, 2, 3), &link);
+            std::fs::remove_file(&link).unwrap();
+            assert!(result.is_err(), "{ext}");
+        }
     }
 }

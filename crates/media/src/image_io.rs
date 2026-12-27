@@ -99,11 +99,17 @@ fn encode_png(
 /// Writes `bytes` to `path` through a temporary file and a rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), MediaError> {
     let tmp = temp_path(path);
-    fs::write(&tmp, bytes).map_err(io_error(&tmp))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        MediaError::Io { path: path.to_owned(), source: e }
-    })
+    let result =
+        fs::write(&tmp, bytes).map_err(io_error(&tmp)).and_then(|()| fs::rename(&tmp, path).map_err(io_error(path)));
+    remove_on_error(result, &tmp)
+}
+
+/// Removes the temporary file `tmp` when writing it failed, for example on a full disk.
+fn remove_on_error(result: Result<(), MediaError>, tmp: &Path) -> Result<(), MediaError> {
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 /// Saves an 8-bit image as a PNG of the given depth (16-bit values are `v * 257`, the exact
@@ -141,9 +147,10 @@ pub fn save_frame(image: &Image, path: &Path, depth: BitDepth) -> Result<(), Med
         return Err(MediaError::Invalid(format!("16-bit output needs PNG files, not '{}'", path.display())));
     }
     let tmp = temp_path(path).with_extension(path.extension().unwrap_or_default());
-    freesynth_core::io::save(image, &tmp)
-        .map_err(|e| MediaError::Image { path: path.to_owned(), message: e.to_string() })?;
-    fs::rename(&tmp, path).map_err(io_error(path))
+    let result = freesynth_core::io::save(image, &tmp)
+        .map_err(|e| MediaError::Image { path: path.to_owned(), message: e.to_string() })
+        .and_then(|()| fs::rename(&tmp, path).map_err(io_error(path)));
+    remove_on_error(result, &tmp)
 }
 
 /// Loads an image file as 16-bit RGBA (8-bit files are widened exactly). Returns width,
@@ -195,6 +202,23 @@ mod tests {
         save_frame(&rgb, &dir.join("c.jpg"), BitDepth::Eight).unwrap();
         save_png16(1, 1, 4, &[1, 2, 3, 65535], &dir.join("d.png")).unwrap();
         assert_eq!(load_rgba16(&dir.join("d.png")).unwrap().2, [1, 2, 3, 65535]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_writes_leave_no_temporary_file() {
+        let dir = scratch("failed-writes");
+        let image = Image::from_raw(3, 2, 3, vec![7; 18]);
+        for name in ["a.png", "a.bmp"] {
+            // Every write to the temporary name fails like on a full disk.
+            let path = dir.join(name);
+            let tmp = temp_path(&path);
+            let tmp = if name == "a.png" { tmp } else { tmp.with_extension("bmp") };
+            std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
+            assert!(save_frame(&image, &path, BitDepth::Eight).is_err());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{name}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
