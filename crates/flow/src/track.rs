@@ -183,9 +183,7 @@ impl PositionField {
         assert_eq!(self.size(), flow.size(), "flow and position field differ in size");
         let (w, h) = self.size();
         let mut ok = vec![true; w * h];
-        if !max_jump.is_finite() {
-            return ok;
-        }
+        // Written so that a position, or a limit, that is not a number counts as a jump.
         let limit = max_jump * max_jump;
         ok.par_chunks_mut(w).zip(flow.data().par_chunks(w)).enumerate().for_each(|(y, (out, f))| {
             for (x, (o, d)) in out.iter_mut().zip(f).enumerate() {
@@ -194,9 +192,9 @@ impl PositionField {
                 let (x0, y0) = (sx as usize, sy as usize);
                 let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
                 let p = |x: usize, y: usize| self.data[y * w + x];
-                let far = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) > limit;
+                let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) <= limit;
                 let (p00, p10, p01, p11) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
-                *o = !(far(p00, p10) || far(p01, p11) || far(p00, p01) || far(p10, p11));
+                *o = near(p00, p10) && near(p01, p11) && near(p00, p01) && near(p10, p11);
             }
         });
         ok
@@ -657,7 +655,11 @@ impl<E: FlowEstimator> Tracker<E> {
         }
         let (w, h) = frame.size();
         let mut keep = erode(&link.consistent, w, h, self.params.erode_radius);
-        let jump = self.params.max_position_jump * self.anchor.spacing;
+        // Infinity disables the limit, also at a spacing of 0.
+        let jump = match self.params.max_position_jump {
+            f32::INFINITY => f32::INFINITY,
+            limit => limit * self.anchor.spacing,
+        };
         let continuous = self.anchor.positions.continuous_at(&link.to_anchor, jump);
         keep.iter_mut().zip(&continuous).for_each(|(k, &c)| *k &= c);
         let state = State {
@@ -757,6 +759,15 @@ mod tests {
             assert_eq!(c, x != 5, "column {x}");
         }
         assert!(torn.continuous_at(&zero, f32::INFINITY).iter().all(|&c| c));
+        // Positions that are not numbers are never continuous, whatever the limit.
+        let data = identity.data().iter().map(|&[x, y]| if x == 8.0 { [f32::NAN, y] } else { [x, y] }).collect();
+        let broken = PositionField::from_vec(w, h, data);
+        for limit in [1.8, f32::INFINITY] {
+            for (x, &c) in broken.continuous_at(&zero, limit)[..w].iter().enumerate() {
+                assert_eq!(c, x != 7 && x != 8, "column {x}");
+            }
+        }
+        assert!(!identity.continuous_at(&zero, f32::NAN).iter().any(|&c| c));
         // Twice the spacing everywhere (a zoom) is still continuous at twice the threshold.
         let zoomed = PositionField::from_vec(w, h, identity.data().iter().map(|&[x, y]| [2.0 * x, 2.0 * y]).collect());
         assert_eq!(zoomed.median_spacing(), 2.0);
