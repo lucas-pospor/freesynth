@@ -120,6 +120,18 @@ fn new_then_render_incrementally() {
     assert!(forced.status.success(), "{}", text(&forced));
     let human = s.run(&["render", "shot.fsyn", "--backend", "cpu", "--frames", "2-3", "--force"]);
     assert!(text(&human).contains("rendering 2 of 9 frames"), "{}", text(&human));
+
+    // A range that reaches past the end covers the frames that exist; one outside is a mistake.
+    let partial = s.run(&["render", "shot.fsyn", "--backend", "cpu", "--frames", "7-20", "--force"]);
+    assert!(text(&partial).contains("rendering 2 of 9 frames"), "{}", text(&partial));
+    let outside = s.run(&["render", "shot.fsyn", "--backend", "cpu", "--frames", "500-600"]);
+    assert_eq!(outside.status.code(), Some(2), "{}", text(&outside));
+    assert!(text(&outside).contains("frames 500-600 are outside the frame range 0-8"), "{}", text(&outside));
+
+    // A dot in the name is not a project extension.
+    let dotted = s.run(&["new", "shot.v2", "--input", "scene/frames", "--keys", "scene/keys"]);
+    assert!(dotted.status.success(), "{}", text(&dotted));
+    assert!(s.path("shot.v2.fsyn").is_file() && !s.path("shot.v2").exists());
 }
 
 #[test]
@@ -238,6 +250,16 @@ fn one_shot_video_command() {
         .map(|d| d.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
     assert!(user_cache.is_empty(), "{user_cache:?}");
+
+    // An existing project file is only replaced on request.
+    std::fs::write(s.path("mine.fsyn"), "mine").unwrap();
+    let args = ["video", "-i", "scene/frames", "--key", "0=scene/keys/00000.png", "-o", "out2", "--backend", "cpu"];
+    let out = s.run(&[&args[..], &["--save-project", "mine.fsyn"]].concat());
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert_eq!(std::fs::read_to_string(s.path("mine.fsyn")).unwrap(), "mine");
+    let out = s.run(&[&args[..], &["--save-project", "mine.fsyn", "--force"]].concat());
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(std::fs::read_to_string(s.path("mine.fsyn")).unwrap().contains("format_version"));
 }
 
 /// File names that ffmpeg would read as a protocol (`10:30.mov`) or an option (`-x.mov`) are

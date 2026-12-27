@@ -377,6 +377,11 @@ pub(crate) fn render_project(
         Opener { cache_dir: &cache_dir, files: &mut manifest.files, ffmpeg: &ffmpeg, report: &|e| report(e), threads };
     let prepared = prepare(project, &mut opener)?;
     let (first, last) = (prepared.first, prepared.last);
+    if let Some((a, b)) = request.range
+        && (a > b || b < first || a > last)
+    {
+        return Err(Error::Project(format!("frames {a}-{b} are outside the frame range {first}-{last}")));
+    }
 
     // Where frames go. Nothing may overwrite an input.
     let depth = project.output.depth()?;

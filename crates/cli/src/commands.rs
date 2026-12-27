@@ -189,6 +189,9 @@ struct VideoArgs {
     /// Also write the equivalent project file.
     #[arg(long, value_name = "FILE")]
     save_project: Option<PathBuf>,
+    /// Overwrite an existing --save-project file.
+    #[arg(long, requires = "save_project")]
+    force: bool,
     #[command(flatten)]
     look: LookArgs,
     #[command(flatten)]
@@ -666,6 +669,7 @@ fn video(a: VideoArgs) -> Result<(), Failure> {
     }
     project.check_inputs()?;
     if let Some(path) = &a.save_project {
+        check_new_file(path, a.force)?;
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let saved = rebased(&project, &dir);
         saved.save(path)?;
@@ -732,9 +736,16 @@ fn rebased(p: &Project, dir: &Path) -> Project {
     out
 }
 
-/// The project path with the `.fsyn` extension added when it has none.
+/// The project path with the `.fsyn` extension added when it has another one or none
+/// (`shot.v2` becomes `shot.v2.fsyn`).
 fn project_path(path: &Path) -> PathBuf {
-    if path.extension().is_some() { path.to_owned() } else { path.with_extension(EXTENSION) }
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) {
+        return path.to_owned();
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(EXTENSION);
+    PathBuf::from(name)
 }
 
 fn check_new_file(path: &Path, force: bool) -> Result<(), Failure> {
