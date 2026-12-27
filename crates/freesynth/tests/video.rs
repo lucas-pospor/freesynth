@@ -420,3 +420,37 @@ fn an_unwritable_video_folder_fails_before_rendering() {
     assert_eq!(std::fs::read_dir(dir.join("out")).map(|d| d.count()).unwrap_or(0), 0, "nothing was rendered");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A video whose last frames cannot be decoded: the first render says so, and the next one uses
+/// the frames that exist.
+#[test]
+fn a_damaged_video_renders_the_frames_it_has() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = scratch("damaged");
+    scene_with_video(&dir, &ff, &ColourTags::bt709());
+    // Every ProRes frame starts with its size and `icpf`: blank the last two frames.
+    let path = dir.join("input.mov");
+    let mut data = std::fs::read(&path).unwrap();
+    let starts: Vec<usize> = data.windows(4).enumerate().filter(|(_, w)| w == b"icpf").map(|(i, _)| i - 4).collect();
+    assert_eq!(starts.len(), FRAMES);
+    for &s in &starts[FRAMES - 2..] {
+        let size = u32::from_be_bytes(data[s..s + 4].try_into().unwrap()) as usize;
+        data[s..s + size].fill(0);
+    }
+    std::fs::write(&path, data).unwrap();
+    assert_eq!(probe(&ff, &path).unwrap().frame_count, FRAMES, "the container still lists every frame");
+
+    let mut project = video_project(&dir);
+    project.keyframes.retain(|k| k.frame < FRAMES - 2);
+    let session = Session::new(Backend::Cpu).unwrap();
+    let err = session.render(&project, None, &CancelToken::new()).unwrap_err().to_string();
+    assert!(err.contains("render again to use the frames that exist"), "{err}");
+    let stats = session.render(&project, None, &CancelToken::new()).unwrap();
+    assert_eq!(stats.frames, FRAMES - 2);
+    assert_eq!(probe(&ff, &dir.join("out.mov")).unwrap().frame_count, FRAMES - 2);
+    assert_eq!(session.render(&project, None, &CancelToken::new()).unwrap().rendered, 0);
+    // Asking for a frame that does not exist is an error that names the range.
+    project.media.last = Some(FRAMES - 1);
+    assert!(session.render(&project, None, &CancelToken::new()).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}

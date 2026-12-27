@@ -455,7 +455,16 @@ impl Opener<'_> {
                     && frames_present(&dir, i.start, i.frames)
             });
         let (info, start, count, decode) = match index {
-            Some(i) => (i.info, i.start, i.frames, None),
+            Some(i) => {
+                let mut info = i.info;
+                if i.reached_end {
+                    // The decoder can return fewer frames than the container lists (damaged or
+                    // cut files): the video ends where the decode did.
+                    info.frame_count = info.frame_count.min(i.start + i.frames);
+                    info.pts.truncate(info.frame_count);
+                }
+                (info, i.start, i.frames, None)
+            }
             None => {
                 let count = end.map_or(info.frame_count, |e| e + 1).max(skip + 1) - skip;
                 let bytes = count as f64 * (info.width * info.height) as f64 * DECODED_BYTES_PER_PIXEL;
