@@ -220,6 +220,35 @@ fn variable_frame_rate_input_keeps_its_timing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Variable frame rate output is encoded after the render; a size that its codec refuses is
+/// reported before it.
+#[test]
+fn a_size_the_codec_refuses_fails_before_rendering() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = scratch("odd-vp9");
+    let frame = freesynth_core::Image::from_raw(65, 49, 3, vec![90; 65 * 49 * 3]);
+    std::fs::create_dir_all(&dir).unwrap();
+    io::save_png(&frame, dir.join("a.png")).unwrap();
+    let files: Vec<(PathBuf, f64)> = [0.04, 0.12, 0.04].map(|d| (dir.join("a.png"), d)).to_vec();
+    let settings = EncodeSettings { codec: Codec::Png, ..EncodeSettings::default() };
+    encode_files(&ff, &files, &dir.join("in.mov"), 65, 49, &settings, &dir).unwrap();
+    let mut project = Project::new("in.mov", "out.webm");
+    project.add_keyframe(0, "a.png");
+    project.engine.backend = Backend::Cpu;
+    project.set_base_dir(&dir);
+    let synthesized = std::sync::atomic::AtomicUsize::new(0);
+    let count = |e: &Event| {
+        if matches!(e, Event::Synthesized { .. }) {
+            synthesized.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let session = Session::new(Backend::Cpu).unwrap();
+    let error = session.render(&project, Some(&count), &CancelToken::new()).unwrap_err().to_string();
+    assert!(error.contains("even frame size"), "{error}");
+    assert_eq!(synthesized.into_inner(), 0, "nothing was rendered first");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Writes an `.ebs` file for the scene: patterns relative to `dir`, keyframes laid out the way
 /// EbSynth does (each covers up to its neighbours).
 fn write_ebs(path: &Path, keys: &[usize], last: usize) {

@@ -109,6 +109,15 @@ impl Codec {
         matches!(self, Codec::ProRes4444 | Codec::Ffv1 | Codec::Png | Codec::Vp9)
     }
 
+    /// Checks that the codec takes frames of this size, so that a render can fail before it
+    /// starts. [`Codec::Auto`] passes: [`resolve`](Self::resolve) it first.
+    pub fn check_size(self, width: usize, height: usize) -> Result<(), MediaError> {
+        if self == Codec::Vp9 && !(width.is_multiple_of(2) && height.is_multiple_of(2)) {
+            return Err(MediaError::Invalid(format!("VP9 needs an even frame size, not {width}x{height}")));
+        }
+        Ok(())
+    }
+
     /// True for codecs that store RGB directly (no YUV matrix).
     fn is_rgb(self) -> bool {
         matches!(self, Codec::Ffv1 | Codec::Png)
@@ -176,8 +185,16 @@ struct OutputPlan {
 }
 
 fn output_plan(path: &Path, width: usize, height: usize, s: &EncodeSettings) -> Result<OutputPlan, MediaError> {
-    let codec = s.codec.resolve(path, s.alpha)?;
+    let mut codec = s.codec.resolve(path, s.alpha)?;
+    codec.check_size(width, height)?;
     let mut notes = Vec::new();
+    // prores_aw refuses odd widths, and prores_ks damages the last columns of 4:2:2 frames of
+    // some of them; at 4:4:4 it is right.
+    let odd_prores = matches!(codec, Codec::ProRes | Codec::ProRes4444) && !width.is_multiple_of(2);
+    if odd_prores && codec == Codec::ProRes {
+        notes.push(format!("the width {width} is odd; ProRes is written as ProRes 4444"));
+        codec = Codec::ProRes4444;
+    }
     let alpha = s.alpha && codec.supports_alpha();
     if s.alpha && !alpha {
         notes.push(format!("{} cannot store alpha; the alpha channel is dropped", codec.name()));
@@ -228,14 +245,13 @@ fn output_plan(path: &Path, width: usize, height: usize, s: &EncodeSettings) -> 
         Codec::Vp9 => {
             let crf = s.quality.unwrap_or(24).to_string();
             let fmt = if alpha { "yuva420p" } else { "yuv420p" };
-            if !even {
-                return Err(MediaError::Invalid(format!("VP9 needs an even frame size, not {width}x{height}")));
-            }
             (fmt, vec!["-crf".into(), crf, "-b:v".into(), "0".into(), "-row-mt".into(), "1".into()])
         }
     };
-    let mut full = vec!["-c:v".to_owned(), codec.encoder().to_owned()];
-    if matches!(codec, Codec::ProRes | Codec::ProRes4444) {
+    let prores = matches!(codec, Codec::ProRes | Codec::ProRes4444);
+    let encoder = if odd_prores { "prores_ks" } else { codec.encoder() };
+    let mut full = vec!["-c:v".to_owned(), encoder.to_owned()];
+    if prores {
         full.extend(["-vendor".into(), "apl0".into()]);
     }
     full.append(&mut args);

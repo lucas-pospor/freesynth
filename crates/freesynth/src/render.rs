@@ -489,7 +489,8 @@ pub(crate) fn render_project(
                 let key = h.finish();
                 let current = dirty.is_empty() && manifest.video_is_current(&key, path);
                 let ff = session.ffmpeg()?;
-                freesynth_media::check_encoder(&ff, path, &settings)?;
+                let codec = freesynth_media::check_encoder(&ff, path, &settings)?;
+                codec.check_size(prepared.size.0, prepared.size.1)?;
                 if !current {
                     check_video_folder(path)?;
                 }

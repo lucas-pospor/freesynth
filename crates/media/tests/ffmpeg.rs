@@ -186,3 +186,50 @@ fn failures_are_clear() {
     assert!(matches!(missing, MediaError::FfmpegMissing(_)), "{missing}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Every codec that takes odd sizes gives back the frames it was given.
+#[test]
+fn odd_frame_sizes() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = scratch("odd");
+    // Not smaller: libx265 crashes at some widths between 32 and 64.
+    for (w, h) in [(65, 48), (64, 49), (65, 49)] {
+        let img = frame(w, h, 0);
+        let mut data = img.data().to_vec();
+        data.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px[3] = 200);
+        let img = Image::from_raw(w, h, 4, data);
+        for (codec, ext, alpha) in [
+            (Codec::ProRes, "mov", false),
+            (Codec::ProRes4444, "mov", true),
+            (Codec::H264, "mp4", false),
+            (Codec::H265, "mp4", false),
+            (Codec::Ffv1, "mkv", true),
+            (Codec::Png, "mov", true),
+        ] {
+            if !ff.has_encoder(codec.encoder()).unwrap() {
+                continue;
+            }
+            let path = dir.join(format!("{}-{w}x{h}.{ext}", codec.name()));
+            let settings = EncodeSettings { codec, alpha, ..EncodeSettings::default() };
+            let mut enc = VideoEncoder::create(&ff, &path, w, h, &settings).unwrap();
+            enc.write(&img).unwrap();
+            enc.write(&img).unwrap();
+            enc.finish().unwrap_or_else(|e| panic!("{} at {w}x{h}: {e}", codec.name()));
+            let info = probe(&ff, &path).unwrap();
+            assert_eq!((info.width, info.height, info.frame_count), (w, h, 2), "{}", codec.name());
+            let back = VideoDecoder::open(&ff, &path, &info, &info.decode_colour()).unwrap().next().unwrap().unwrap();
+            // Column by column: an encoder that mishandles odd widths damages the last ones.
+            let (a, b) = (back.data().as_chunks::<4>().0, img.data().as_chunks::<4>().0);
+            for x in 0..w {
+                let sum: u32 = (0..h)
+                    .flat_map(|y| (0..3).map(move |c| (y * w + x, c)))
+                    .fold(0, |s, (i, c)| s + u32::from(a[i][c].abs_diff(b[i][c])));
+                let diff = f64::from(sum) / (3 * h) as f64;
+                assert!(diff < 6.0, "{} at {w}x{h}: mean difference {diff} in column {x}", codec.name());
+            }
+            let a = f64::from(back.data()[3]);
+            assert!((a - if alpha { 200.0 } else { 255.0 }).abs() <= 1.0, "{}: alpha {a}", codec.name());
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
