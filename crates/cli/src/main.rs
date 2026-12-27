@@ -760,7 +760,10 @@ mod tests {
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad}");
         }
-        let o = parse_args(&args("-patchsize 7 -uniformity 1e3 -extrapass3x3 -backend gpu")).ok().unwrap();
-        assert_eq!((o.patch_size, o.uniformity, o.extra_pass_3x3, o.backend), (7, 1000.0, true, Backend::Gpu));
+        let o = parse_args(&args("-patchsize 7 -uniformity 1e3 -extrapass3x3 -backend cpu")).ok().unwrap();
+        assert_eq!((o.patch_size, o.uniformity, o.extra_pass_3x3, o.backend), (7, 1000.0, true, Backend::Cpu));
+        // Asking for the GPU is an error on a machine without one.
+        let gpu = parse_args(&args("-backend gpu")).ok().map(|o| o.backend);
+        assert_eq!(gpu, Backend::Gpu.is_available().then_some(Backend::Gpu));
     }
 }
