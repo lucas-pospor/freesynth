@@ -72,6 +72,20 @@ fn stamps(files: &[PathBuf]) -> Stamps {
     files.iter().map(|f| (f.clone(), FileStamp::of(f).ok())).collect()
 }
 
+/// Loads the project and stamps the files to watch. The project file is stamped before it is
+/// read, so that a change made while it is read is noticed.
+fn load_stamped(
+    project_path: &Path,
+    load: impl FnOnce(&Path) -> Result<Project, Error>,
+) -> (Result<Project, Error>, Vec<PathBuf>, Stamps) {
+    let stamp = FileStamp::of(project_path).ok();
+    let project = load(project_path);
+    let files = watched_files(project_path, project.as_ref().ok());
+    let mut before = stamps(&files);
+    before.insert(project_path.to_owned(), stamp);
+    (project, files, before)
+}
+
 fn changed(before: &Stamps, now: &Stamps) -> Vec<PathBuf> {
     now.iter().filter(|(f, s)| before.get(*f) != Some(*s)).map(|(f, _)| f.clone()).collect()
 }
@@ -140,9 +154,7 @@ impl Session {
             if stop.is_cancelled() {
                 return Ok(());
             }
-            let project = Project::load(project_path);
-            let files = watched_files(project_path, project.as_ref().ok());
-            let before = stamps(&files);
+            let (project, files, before) = load_stamped(project_path, |p| Project::load(p));
             let project = match project {
                 Ok(p) => p,
                 Err(e) => {
@@ -212,6 +224,27 @@ fn describe_change(files: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_a_change_while_the_project_is_read() {
+        let dir = crate::test_util::scratch("watch-load");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.fsyn");
+        let text = "format_version = 1\n[media]\nframes = \"in\"\n[[keyframe]]\nframe = 0\nimage = \"k.png\"\n[output]\nframes = \"out\"\n";
+        std::fs::write(&path, text).unwrap();
+        let (project, files, before) = load_stamped(&path, |p| {
+            let project = Project::load(p);
+            std::fs::write(p, format!("{text}# saved again\n")).unwrap();
+            project
+        });
+        assert!(project.is_ok());
+        assert_eq!(files.len(), 2, "the project and its painting: {files:?}");
+        assert_eq!(changed(&before, &stamps(&files)), [path]);
+        // Without a change there is nothing to report.
+        let (_, files, before) = load_stamped(&files[0], |p| Project::load(p));
+        assert!(changed(&before, &stamps(&files)).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn notices_changes_and_settles() {
