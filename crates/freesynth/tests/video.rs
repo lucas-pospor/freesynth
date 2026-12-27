@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use freesynth::ebs::import_ebs;
-use freesynth::{Backend, CancelToken, Codec, ColourTags, Event, Project, Session};
+use freesynth::{Backend, CancelToken, Codec, ColourTags, Event, MemorySink, Project, Session};
 use freesynth_core::io;
 use freesynth_media::{EncodeSettings, Ffmpeg, Rational, VideoEncoder, encode_files, probe};
 use freesynth_scenes::{SceneParams, write_scene};
@@ -169,6 +169,29 @@ fn a_cancelled_first_render_leaves_no_partial_decode() {
     let stats = session.render(&project, None, &CancelToken::new()).unwrap();
     assert_eq!(stats.rendered, FRAMES);
     assert!(decoded_dirs(&project)[0].join("index.json").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Rendering a video input into a sink uses the project's decoded frames, so it waits its turn
+/// like any other render of the project.
+#[test]
+fn a_sink_render_of_a_video_takes_the_lock() {
+    let Some(ff) = ffmpeg() else { return };
+    let dir = scratch("sink-lock");
+    scene_with_video(&dir, &ff, &ColourTags::bt709());
+    let project = video_project(&dir);
+    let lock = project.default_cache_dir().join("lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = std::fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    let session = Session::new(Backend::Cpu).unwrap();
+    let sink = MemorySink::new();
+    let err = session.render_to(&project, None, &sink, None, &CancelToken::new()).unwrap_err().to_string();
+    assert!(err.contains("another render of this project is running"), "{err}");
+    held.unlock().unwrap();
+    let stats = session.render_to(&project, None, &sink, None, &CancelToken::new()).unwrap();
+    assert_eq!(stats.frames, FRAMES);
+    std::fs::File::open(&lock).unwrap().try_lock().expect("the lock is released");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

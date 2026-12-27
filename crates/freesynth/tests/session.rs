@@ -64,10 +64,12 @@ fn renders_a_project_file() {
         let out = io::load_rgba(dir.join("out").join(format!("{t:05}.png"))).unwrap();
         assert_eq!(out.size(), (64, 48));
     }
-    // The cache keeps only its record (no spill files, no frames: the output holds them).
+    // The cache keeps only its record and the lock file (no spill files, no frames: the output
+    // holds them).
     let cache = dir.join(".freesynth-cache").join("shot");
-    let names: Vec<_> = std::fs::read_dir(&cache).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, ["manifest.json"]);
+    let mut names: Vec<_> = std::fs::read_dir(&cache).unwrap().map(|e| e.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["lock", "manifest.json"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -244,7 +246,7 @@ fn one_session_renders_two_projects_of_one_folder_at_once() {
     for name in ["shot", "other"] {
         let cache = dir.join(".freesynth-cache").join(name);
         assert!(!cache.join("spill").exists(), "spill files are removed");
-        assert!(!cache.join("lock").exists(), "the lock is released");
+        std::fs::File::open(cache.join("lock")).unwrap().try_lock().expect("the lock is released");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -254,11 +256,13 @@ fn a_project_renders_once_at_a_time() {
     let (dir, project) = project("locked");
     let cache = project.default_cache_dir();
     std::fs::create_dir_all(&cache).unwrap();
-    // A lock held by this (live) process.
-    std::fs::write(cache.join("lock"), std::process::id().to_string()).unwrap();
+    let lock = std::fs::File::create(cache.join("lock")).unwrap();
+    lock.lock().unwrap();
     let session = Session::new(Backend::Cpu).unwrap();
     let err = session.render(&project, None, &CancelToken::new()).unwrap_err().to_string();
     assert!(err.contains("another render of this project is running"), "{err}");
+    lock.unlock().unwrap();
+    session.render(&project, None, &CancelToken::new()).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

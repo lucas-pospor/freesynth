@@ -3,12 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use freesynth_media::{Ffmpeg, MediaError};
+use freesynth_media::{Ffmpeg, MediaError, is_video_path};
 use freesynth_video::{
     Backend, CancelToken, ComputeDevice, FlowBackend, FrameSink, FrameSource, Keyframe16, Progress, RenderOptions,
     RenderStats, Renderer, Shot, VideoParams,
 };
 
+use crate::cache::CacheLock;
 use crate::error::Error;
 use crate::event::{Event, ProjectStats};
 use crate::input::{Input, Opener, with_decodes};
@@ -175,6 +176,11 @@ impl Session {
         project.validate()?;
         let params = project.video_params()?;
         let cache_dir = self.project_cache_dir(project);
+        // Opening a video input can replace the decoded frames in the cache, which another render
+        // may be reading. Image inputs leave the cache alone, so those renders can overlap.
+        let decodes = is_video_path(project.resolve(&project.media.frames))
+            || project.media.mask.as_ref().is_some_and(|m| is_video_path(project.resolve(m)));
+        let lock = if decodes { Some(CacheLock::acquire(&cache_dir)?) } else { None };
         let mut files = crate::hashing::FileHashes::default();
         let ffmpeg = || self.ffmpeg();
         let mut opener = Opener {
@@ -196,6 +202,7 @@ impl Session {
         let result = with_decodes(&inputs, &|_| {}, cancel, || {
             self.run_shot(&shot, params, keyframes16, &cache_dir, sink, progress, cancel)
         });
+        drop(lock);
         // Remove the cache directory if the render left it empty.
         if self.options.cache_dir.is_none() {
             let _ = std::fs::remove_dir(&cache_dir);
