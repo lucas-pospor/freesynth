@@ -218,8 +218,8 @@ pub struct RenderOptions {
     /// The most bytes of synthesized frames waiting for their blend partner kept in memory
     /// (less when the memory budget requires it).
     pub buffer_bytes: usize,
-    /// Bytes of flow fields kept for reuse (at least three per parallel chain, for up to four
-    /// chains, are always kept).
+    /// The most bytes of flow fields kept for reuse (less when the memory budget requires it;
+    /// at least three per parallel chain, for up to four chains, are always kept).
     pub flow_cache_bytes: usize,
     /// Where optical flow is computed.
     pub flow_backend: FlowBackend,

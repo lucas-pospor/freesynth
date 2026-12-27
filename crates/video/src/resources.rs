@@ -130,7 +130,8 @@ impl RenderOptions {
         // What they need at least.
         let floor = |want: usize, frame: usize| if spills { want.min(MIN_RESIDENT_FRAMES * frame) } else { want };
         let caches_floor = sequences * floor(frames_want, frame) + floor(buffers_want, pass_frame);
-        let flows = |p: usize| (self.flow_cache_bytes / flow).max(3 * p.min(MAX_DEFAULT_PARALLEL)).max(2);
+        let min_flows = |p: usize| (3 * p.min(MAX_DEFAULT_PARALLEL)).max(2);
+        let flows = |p: usize| (self.flow_cache_bytes / flow).max(min_flows(p));
         let chains_with = |p: usize, writers: usize| p * per_chain + flows(p) * flow + blends(p, writers);
         // One writer when two writers' blends do not fit next to one chain.
         let writers = if chains_with(1, WRITERS) + caches_floor > self.memory_budget { 1 } else { WRITERS };
@@ -147,8 +148,13 @@ impl RenderOptions {
             }
         };
 
+        // A budget too small for all of this keeps fewer flows, down to what the chains need.
+        let excess = (chains(parallel) + caches_floor).saturating_sub(self.memory_budget);
+        let flow_count = flows(parallel).saturating_sub(excess.div_ceil(flow)).max(min_flows(parallel));
+        let chain_bytes = chains(parallel) - (flows(parallel) - flow_count) * flow;
+
         // The caches share what the chains leave, down to their floors.
-        let left = self.memory_budget.saturating_sub(chains(parallel));
+        let left = self.memory_budget.saturating_sub(chain_bytes);
         let (frame_cache, buffers) = if !spills || sequences * frames_want + buffers_want <= left {
             (frames_want, buffers_want)
         } else {
@@ -170,8 +176,8 @@ impl RenderOptions {
             writers,
             frame_cache_bytes: if spills { frame_cache } else { self.frame_cache_bytes },
             buffer_bytes: if spills { buffers } else { self.buffer_bytes },
-            flow_cache_flows: flows(parallel),
-            estimated_bytes: chains(parallel) + sequences * frame_cache + buffers,
+            flow_cache_flows: flow_count,
+            estimated_bytes: chain_bytes + sequences * frame_cache + buffers,
         }
     }
 }
@@ -265,6 +271,24 @@ mod tests {
         let a = options(4 << 30).resources(&single, &fmt((3840, 2160), false, 0));
         let b = options(4 << 30).resources(&single, &fmt((3840, 2160), false, blend));
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_small_budget_keeps_fewer_flows() {
+        let plan = Plan::new(0, 399, &[0, 399]).unwrap();
+        let format = fmt((320, 180), false, 0);
+        let flow = 320 * 180 * 8;
+        // Enough for every cache at its limit: the flow cache keeps its own.
+        let roomy = options(2 << 30).resources(&plan, &format);
+        assert_eq!(roomy.flow_cache_flows, (256 << 20) / flow);
+        // Less than the flow cache's limit: the estimate still stays within the budget.
+        let small = options(128 << 20).resources(&plan, &format);
+        assert!(small.estimated_bytes <= 128 << 20, "{small:?}");
+        assert!(small.flow_cache_flows < (256 << 20) / flow, "{small:?}");
+        // Next to nothing: what the chains need remains.
+        let tiny = options(1 << 20).resources(&plan, &format);
+        assert_eq!((tiny.parallel, tiny.flow_cache_flows), (1, 3), "{tiny:?}");
+        assert!(tiny.estimated_bytes < small.estimated_bytes, "{tiny:?}");
     }
 
     #[test]
